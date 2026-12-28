@@ -104,6 +104,7 @@ pub(crate) struct CalEvent {
     pub(crate) end: MaybeAwareDateTime,
     pub(crate) text: String,
     pub(crate) ib_subtitle: Option<String>,
+    pub(crate) ib_text: Option<String>,
 }
 
 #[derive(Deserialize)]
