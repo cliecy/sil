@@ -368,7 +368,7 @@ impl DrawCache {
                         .build(&mut self.text_layout);
                     let prefix_height = prefix.rect_inner()?.height();
                     prefix.draw(self.canvas.as_mut(), &mut self.glyph_cache)?;
-                    let text = text::Builder::new(&self.dejavu_sans, &cal_event.text)
+                    let text = text::Builder::new(&self.dejavu_sans, cal_event.ib_text.as_deref().unwrap_or(&cal_event.text))
                         .fallback_font(&self.noto_emoji)
                         .color(if self.dark { Color::WHITE } else { Color::BLACK })
                         .size(size)

@@ -159,6 +159,7 @@ pub(crate) struct CalEvent {
     pub(crate) end: MaybeAwareDateTime,
     pub(crate) text: String,
     pub(crate) ib_subtitle: Option<String>,
+    pub(crate) ib_text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -361,7 +362,7 @@ async fn load_images_inner(http_client: &reqwest::Client, states_tx: EventLoopPr
     Ok(())
 }
 
-async fn update_check(#[cfg_attr(not(feature = "nixos"), allow(unused))] config: &Config, states_tx: EventLoopProxy<UserEvent>, allow_self_update: bool, version: Version) -> Result<(), Error> {
+async fn update_check(states_tx: EventLoopProxy<UserEvent>, allow_self_update: bool, version: Version) -> Result<(), Error> {
     if version <= env!("CARGO_PKG_VERSION").parse().expect("failed to parse package version") {
         Ok(())
     } else {
@@ -369,14 +370,11 @@ async fn update_check(#[cfg_attr(not(feature = "nixos"), allow(unused))] config:
             #[cfg(feature = "nixos")] {
                 tokio::task::block_in_place(|| states_tx.send_event(UserEvent::State(State::Logo { msg: "switching NixOS config" })))?;
                 Command::new("/run/wrappers/bin/sudo")
-                    .arg("/run/current-system/sw/bin/nixos-rebuild")
-                    .arg("switch")
-                    .arg("--recreate-lock-file")
-                    .arg("--refresh")
-                    .arg("--no-write-lock-file")
-                    .arg("--show-trace")
-                    .arg("--flake").arg(format!("https://start.fenhl.net/nixos.tar.gz?auth={}", config.nixos_auth))
-                    .check("nixos-rebuild").await?;
+                    .arg("--non-interactive")
+                    .arg("systemctl")
+                    .arg("restart")
+                    .arg("nixos-upgrade.service")
+                    .check("systemctl start nixos-upgrade.service").await?;
             }
             #[cfg(not(feature = "nixos"))] {
                 #[cfg(unix)] {
@@ -497,7 +495,7 @@ async fn maintain_inner(mut rng: impl Rng + Send, http_client: &reqwest::Client,
                     current_event = Some(event);
                     legacy_update_interval.reset();
                 }
-                Some(ServerMessageV2::LatestSilVersion(version)) => update_check(&config, states_tx.clone(), allow_self_update, version).await?,
+                Some(ServerMessageV2::LatestSilVersion(version)) => update_check(states_tx.clone(), allow_self_update, version).await?,
                 Some(ServerMessageV2::MarkdownPreview(_)) => return Err(Error::UnexpectedMessage),
             },
             _ = mode_interval.tick(), if !initial => {
@@ -565,6 +563,7 @@ mod tests {
                 end: MaybeAwareDateTime::Aware(Utc::now() + Duration::hours(1)),
                 text: text.to_owned(),
                 ib_subtitle: None,
+                ib_text: None,
             }],
         }
     }
@@ -589,20 +588,22 @@ mod tests {
         let clock = Mode::HexagesimalTime.state(client, "", Some(event)).await.unwrap();
         assert!(matches!(clock, Some((Priority::Normal, State::HexagesimalTime { network_error, .. })) if network_error == warning));
         let program = Mode::Schedule.state(client, "", Some(event)).await.unwrap();
-        assert!(matches!(program, Some((Priority::Normal, State::Schedule { schedule, .. })) if schedule.first().text == expected));
+        assert!(matches!(program, Some((Priority::Normal, State::Schedule { schedule, .. })) if schedule.first().ib_text.as_deref().unwrap_or(&schedule.first().text) == expected));
     }
 
     #[tokio::test]
     async fn calendar_recovers_after_repeated_failures() {
         let client = client();
         let mut event = Event::new("test".to_owned(), chrono_tz::UTC);
-        event.apply_calendar(Ok(calendar("old"))).unwrap();
-        assert!(!event.calendar_unavailable);
+        let mut data = calendar("original");
+        data.calendar_events[0].ib_text = Some("override".to_owned());
+        event.apply_calendar(Ok(data)).unwrap();
+        check_modes(&client, &event, "override", false).await;
         let body = reqwest::Body::wrap_stream(stream::iter([Err::<Vec<u8>, _>(std::io::Error::from(std::io::ErrorKind::ConnectionReset))]));
         let interrupted = reqwest::Response::from(Response::new(body));
         for failure in [response(503).await, interrupted.json_with_text_in_error().await] {
             event.apply_calendar(failure).unwrap();
-            check_modes(&client, &event, "old", true).await;
+            check_modes(&client, &event, "override", true).await;
         }
 
         event.apply_calendar(Ok(calendar("new"))).unwrap();
